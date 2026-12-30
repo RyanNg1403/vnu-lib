@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-const { chromium } = require("playwright"),
-  os = require("node:os"),
+const { migrateLegacy, nativeRoot } = require("./native.cjs");
+
+const os = require("node:os"),
   path = require("node:path"),
   fs = require("node:fs");
 const { parseArgs } = require("node:util");
@@ -48,7 +49,7 @@ const filterHelp =
 const help = {
   update:
     "update [--check]   Install the latest stable release, or check without installing.",
-  login: "login   Sign in once in Chromium. Session saved locally.",
+  login: "login   Sign in once in the browser. Session saved locally.",
   logout: "logout   Forget the local session.",
   status: "status   Show whether a local session is stored.",
   search:
@@ -82,6 +83,7 @@ function show(r) {
   out(r, lines.join("\n"));
 }
 async function main() {
+  migrateLegacy();
   let parsed;
   try {
     parsed = parseArgs({
@@ -239,10 +241,9 @@ async function main() {
   if ((cmd === "download" || v.pick) && !fs.existsSync(session))
     throw Object.assign(Error("Run vnu-lib login first."), { code: 3 });
   const login = cmd === "login";
-  const browser = await chromium.launch({
-    channel: "chromium",
+  const { browser } = await require("./browser.cjs").launchBrowser({
     headless: !login,
-    chromiumSandbox: true,
+    root: nativeRoot,
   });
   const abort = new AbortController();
   const stop = () => {
@@ -259,7 +260,9 @@ async function main() {
     });
     const page = await ctx.newPage();
     if (login) {
-      log("Sign in with VNU in Chromium. The window will close automatically.");
+      log(
+        "Sign in with VNU in the browser. The window will close automatically.",
+      );
       const authenticated = page.waitForResponse(
         async (res) =>
           res.url().startsWith(home + "server/api/authn/status") &&

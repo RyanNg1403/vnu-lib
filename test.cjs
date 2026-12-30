@@ -283,3 +283,81 @@ test("cancellation and unavailable secondary tabs do not block the writer", asyn
   });
   await assert.rejects(stopped.next(), /Cancelled/);
 });
+
+test("reuse a browser that launches, then download only when all candidates fail", async () => {
+  const { launchBrowser } = require("./browser.cjs");
+  const attempts = [];
+  const launch = async (opts) => {
+    attempts.push(opts.channel);
+    if (opts.channel !== "msedge") throw Error("unavailable");
+    return "browser";
+  };
+  const result = await launchBrowser({ headless: true }, launch, () =>
+    assert.fail("unexpected download"),
+  );
+  assert.equal(result.browser, "browser");
+  assert.deepEqual(attempts.slice(-2), ["chrome", "msedge"]);
+  let installs = 0;
+  const fallback = await launchBrowser(
+    { headless: true },
+    async (opts) => {
+      if (!installs) throw Error("not installed");
+      return opts.channel;
+    },
+    () => installs++,
+  );
+  assert.equal(fallback.browser, "chromium");
+  assert.equal(installs, 1);
+});
+
+test("cleanup only removes inactive managed files and preserves fallbacks", async () => {
+  const { cleanup } = require("./native.cjs");
+  const path = require("node:path");
+  await fs.mkdir("smoke-output", { recursive: true });
+  const root = await fs.mkdtemp(path.resolve("smoke-output", "cleanup-"));
+  try {
+    const active = "3.3.0-arm64";
+    for (const version of ["1.0.0-x64", "3.2.0-arm64", active, "9.9.9-arm64"]) {
+      const dest = path.join(root, version);
+      await fs.mkdir(dest);
+      await fs.writeFile(
+        path.join(dest, "package.json"),
+        JSON.stringify({
+          name: version.startsWith("9") ? "other" : "vnu-lib",
+          version: version.split("-")[0],
+        }),
+      );
+      await fs.writeFile(path.join(dest, "cli.cjs"), "");
+    }
+    const runtime = path.join(root, "node-v24.21.0-arm64");
+    await fs.writeFile(runtime, "");
+    await fs.mkdir(path.join(root, "browsers", "chromium-1234"), {
+      recursive: true,
+    });
+    await fs.writeFile(path.join(root, "notes.pdf"), "preserve");
+    const link = path.join(root, "3.1.0-arm64");
+    await fs.symlink(path.join(root, active), link, "junction");
+    await fs.mkdir(path.join(root, "browsers", "chromium-1233"));
+    cleanup(root, active, runtime, "chromium-1234");
+    assert.deepEqual(await fs.readdir(path.join(root, "browsers")), [
+      "chromium-1234",
+    ]);
+    assert.deepEqual((await fs.readdir(root)).sort(), [
+      "3.1.0-arm64",
+      active,
+      "9.9.9-arm64",
+      "browsers",
+      path.basename(runtime),
+      "notes.pdf",
+    ]);
+    cleanup(root, active, process.execPath, false);
+    assert.deepEqual((await fs.readdir(root)).sort(), [
+      "3.1.0-arm64",
+      active,
+      "9.9.9-arm64",
+      "notes.pdf",
+    ]);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

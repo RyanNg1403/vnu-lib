@@ -27,7 +27,7 @@ jobs:
       - run: npx playwright install chromium --no-shell
       - run: npm test
       - if: runner.os == 'macOS'
-        run: bash -n install.sh && bash package.sh
+        run: bash -n install.sh && bash -n launcher.sh && bash package.sh && bash test-install.sh
       - if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:

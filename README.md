@@ -8,7 +8,7 @@ Search VNU undergraduate theses and save PDFs you have permission to copy.
 curl -fsSL https://raw.githubusercontent.com/RyanNg1403/vnu-lib/main/install.sh | bash
 ```
 
-Open a new terminal after installation.
+The installer reuses Node.js 22.13+ and a compatible Playwright Chromium, Chrome, or Edge. It downloads missing dependencies automatically. Open a new terminal after installation.
 
 ### Windows and Linux · from source
 
@@ -18,7 +18,6 @@ Install Git and Node.js 24. On Linux, install DejaVu Sans and run `npx playwrigh
 git clone https://github.com/RyanNg1403/vnu-lib.git
 cd vnu-lib
 npm ci
-npx playwright install chromium --no-shell
 npm link
 ```
 
@@ -28,11 +27,13 @@ npm link
 vnu-lib update
 ```
 
+On macOS, successful updates remove old versions and unused bundled dependencies. When upgrading from 3.2 or earlier, cleanup runs on the next launch. Rerun the installer for immediate cleanup.
+
 Use `vnu-lib update --check` to check without installing. If your version lacks the command, rerun the macOS installer or run `git pull --ff-only` and `npm ci` in your source checkout.
 
 ### Example · save a thesis
 
-Sign in once in Chromium, then paste a VNU thesis link in the terminal.
+Sign in once in the browser, then paste a VNU thesis link in the terminal.
 
 ```sh
 vnu-lib login

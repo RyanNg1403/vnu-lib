@@ -50,12 +50,6 @@ async function update(check) {
         ? ["/d", "/c", "npm ci --ignore-scripts"]
         : ["ci", "--ignore-scripts"],
     );
-    run(process.execPath, [
-      "node_modules/playwright/cli.js",
-      "install",
-      "chromium",
-      "--no-shell",
-    ]);
   } else {
     if (process.platform !== "darwin")
       throw Error("Update from a Git clone or use the macOS installer.");
