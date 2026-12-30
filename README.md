@@ -1,33 +1,37 @@
 # vnu-lib
 
-A terminal tool for macOS. Sign in to the VNU library in Chromium, open a thesis, then save the displayed pages to a PDF. Use it only for documents you have permission to copy. This is an independent project.
+Search VNU undergraduate theses and save PDFs you have permission to copy.
 
-## Install or update
+### macOS · native install
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/RyanNg1403/vnu-lib/main/install.sh | bash
 ```
 
-The installer downloads the CLI, a private Node runtime for Apple Silicon or Intel, and Playwright Chromium. No sudo or Homebrew required. It adds `~/.local/bin` to your zsh or bash startup file if needed. Open a new terminal and run `vnu-lib`, or use `~/.local/bin/vnu-lib` immediately.
+Open a new terminal after installation.
 
-## Save a thesis
+### Windows and Linux · from source
 
-1. Run `vnu-lib`. Sign in inside Chromium and open one or more theses in separate reader tabs.
-2. Return to Terminal and press Enter. Choose all tabs with Enter or type a list such as `1,3`.
-3. Use `e 2` to rename the second thesis before confirming, or `r` to refresh. Supply missing titles when prompted. Each thesis saves separately. Retry only failed exports at the end. Leave the reader open while saving. Press Space in Terminal to pause or resume, S to skip a thesis, or Ctrl+C to cancel.
-
-The PDF goes to Downloads. Supply a title or a new file path up front if you prefer.
+Install Git and Node.js 24. On Linux, install DejaVu Sans and run `npx playwright install-deps chromium` after `npm ci`.
 
 ```sh
-vnu-lib "My thesis" -o "$HOME/Desktop/reference.pdf"
+git clone https://github.com/RyanNg1403/vnu-lib.git
+cd vnu-lib
+npm ci
+npx playwright install chromium --no-shell
+npm link
 ```
 
-Existing files are preserved. Each page is a rendered image. Search and copy work where the reader provides text, with approximate positioning. Blank pages are flagged. Unavailable pages can stop an export. Keep the reader on the same document and retry if it stalls.
+### Usage
 
-Chromium stores the login profile locally in `~/Library/Application Support/vnu-lib/profile`. Sign out in the browser on a shared Mac. The CLI does not request your password or upload PDFs.
+```sh
+vnu-lib login
+vnu-lib list
+vnu-lib search "đồ thị tri thức"
+vnu-lib results
+vnu-lib download 1,3-5
+```
 
-## Development
+Only login opens Chromium. Run `vnu-lib` for interactive search. Use `--page 2` to browse, `-d DIR` to set a download folder, and `logout` to clear the local session.
 
-Use Node 24, then run `npm ci`, `npx playwright install chromium --no-shell`, and `npm test`. Set `PAGES=110` for a longer synthetic run. The tests use a local fixture and require no library account.
-
-Push a tag matching the package version (for example, `v1.0.0`) to test and publish the CLI archive and SHA-256 checksum through GitHub Actions.
+For scripts, use `search --json` and pass `rows[].id` to `download --json`. Numbers refer to the last result page. See `vnu-lib help download`.

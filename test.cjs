@@ -46,15 +46,49 @@ test("capture, title detection, PDF page count and overwrite protection", async 
     await browser.close();
   }
 });
-const { choose } = require("./queue.cjs");
-test("batch selection, renaming and unique filenames", async () => {
-  const tabs = ["A", "B", "C"].map((title) => ({ title, count: 2 }));
-  const answers = ["e 3", "A", "1,3"];
-  const queue = await choose(tabs, { folder: "smoke-output" }, async () =>
-    answers.shift(),
-  );
+const { plan } = require("./queue.cjs");
+const { select } = require("./catalog.cjs");
+test("ranges keep order and reject missing numbers", () => {
+  const rows = ["A", "B", "A"].map((title) => ({ title }));
+  assert.deepEqual(select(rows, "1,2-3,1"), rows);
+  assert.throws(() => select(rows, "1-9"));
   assert.deepEqual(
-    queue.map((j) => j.file),
-    ["smoke-output/A.pdf", "smoke-output/A (2).pdf"],
+    plan(select(rows, "1,3"), "smoke-output").map((j) =>
+      require("node:path").basename(j.file),
+    ),
+    ["A.pdf", "A (2).pdf"],
   );
+});
+const { execFile } = require("node:child_process");
+const run = require("node:util").promisify(execFile);
+test("CLI session, catalog, stable IDs and numeric downloads across separate processes", async () => {
+  const dir = await fs.mkdtemp(
+    require("node:path").resolve("smoke-output", "profile-"),
+  );
+  const env = { ...process.env, VNU_LIB_HOME: dir };
+  const cli = async (...args) =>
+    JSON.parse(
+      (
+        await run(
+          process.execPath,
+          ["-r", "./mock.cjs", "cli.cjs", ...args, "--json"],
+          { env },
+        )
+      ).stdout,
+    );
+  try {
+    assert.equal((await cli("login")).stored, true);
+    const result = await cli("search", "test");
+    assert.equal(result.rows.length, 2);
+    assert.deepEqual(await cli("results"), result);
+    const batch = await cli("download", "1-2", "-d", dir);
+    assert.equal(batch.files.length, 2);
+    assert.equal(batch.files[1].pages, 2);
+    const single = await cli("download", result.rows[0].id, "-d", dir);
+    assert.equal(single.files.length, 1);
+    assert.equal((await cli("logout")).stored, false);
+    assert.equal((await cli("status")).stored, false);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });

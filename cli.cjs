@@ -1,157 +1,325 @@
 #!/usr/bin/env node
-const { chromium } = require("playwright");
-const os = require("node:os"),
+const { chromium } = require("playwright"),
+  os = require("node:os"),
   path = require("node:path"),
-  fs = require("node:fs");
-const readline = require("node:readline/promises");
+  fs = require("node:fs"),
+  readline = require("node:readline/promises");
 const { parseArgs } = require("node:util");
-const inspect = require("./viewer.cjs"),
+const { plan, clean } = require("./queue.cjs"),
+  { home, search, select, openReader } = require("./catalog.cjs"),
+  inspect = require("./viewer.cjs"),
   save = require("./export.cjs");
-const home = "https://ir.vnulib.edu.vn/";
-const profile = path.join(
-  os.homedir(),
-  "Library",
-  "Application Support",
-  "vnu-lib",
-  "profile",
-);
-const { choose, clean } = require("./queue.cjs");
+const root =
+  process.env.VNU_LIB_HOME ||
+  path.join(
+    process.platform === "darwin"
+      ? path.join(os.homedir(), "Library", "Application Support")
+      : process.platform === "win32"
+        ? process.env.LOCALAPPDATA || os.homedir()
+        : process.env.XDG_STATE_HOME ||
+          path.join(os.homedir(), ".local", "state"),
+    "vnu-lib",
+  );
+const session = path.join(root, "session.json"),
+  cache = path.join(root, "results.json");
+const load = (file) =>
+  fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
+function store(file, data) {
+  const tmp = file + "." + process.pid;
+  fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600, flag: "wx" });
+  fs.renameSync(tmp, file);
+}
+const json = process.argv.slice(2).includes("--json");
+const log = (...args) => {
+  if (!json) console.error(...args);
+};
+const out = (obj, text) => console.log(json ? JSON.stringify(obj) : text);
+const usage = (message) => {
+  throw Object.assign(Error(message), { code: 2 });
+};
+const help = {
+  login: "login   Sign in once in Chromium. Session saved locally.",
+  logout: "logout   Forget the local session and cached results.",
+  status: "status   Show whether a local session is stored.",
+  search:
+    "search <words> [--page N]   Search undergraduate theses by title, author or keyword.",
+  list: "list [--page N]   Browse recent theses, ten per page.",
+  results: "results   Show the last search or list without a network request.",
+  download:
+    "download <1,3-5 | all | UUID...> [-d DIR] [-o FILE.pdf]   Save selected theses. Numbers refer to the last result page. Use UUIDs in scripts.",
+};
+function show(r) {
+  out(
+    r,
+    [
+      r.total + " theses · page " + r.number + " of " + Math.max(1, r.pages),
+      ...r.rows.map(
+        (x, i) =>
+          i +
+          1 +
+          ". " +
+          x.title +
+          "\n   " +
+          [x.author, x.year].filter(Boolean).join(" · "),
+      ),
+      r.rows.length
+        ? "\nSave with vnu-lib download 1,3-5"
+        : "No matches. Try fewer keywords.",
+    ].join("\n"),
+  );
+}
 async function main() {
-  const { positionals, values } = parseArgs({
-    allowPositionals: true,
-    options: {
-      help: { type: "boolean", short: "h" },
-      version: { type: "boolean" },
-      output: { type: "string", short: "o" },
-    },
-  });
-  if (values.help)
-    return console.log(
-      "vnu-lib [title] [-o file.pdf]\nOpen Chromium, sign in, then open one or more VNU reader tabs.\nPress Enter in this terminal to export. Space pauses or resumes. Ctrl+C cancels.",
-    );
-  if (values.version) return console.log(require("./package.json").version);
-  if (!process.stdin.isTTY)
-    throw Error("Run vnu-lib in an interactive terminal.");
-  if (values.output) {
-    if (!/\.pdf$/i.test(values.output) || fs.existsSync(values.output))
-      throw Error("Choose a new .pdf file with -o.");
-    fs.accessSync(path.dirname(path.resolve(values.output)), fs.constants.W_OK);
-  }
-  fs.mkdirSync(profile, { recursive: true, mode: 0o700 });
-  const context = await chromium.launchPersistentContext(profile, {
-    headless: false,
-    viewport: null,
-    chromiumSandbox: true,
-    acceptDownloads: false,
-  });
-  const prompt = () =>
-    readline.createInterface({
-      input: process.stdin,
-      output: process.stdout,
-    });
-  const rl = prompt();
-  const abort = new AbortController();
-  const stop = () => abort.abort();
-  rl.on("SIGINT", stop);
-  context.on("close", stop);
-  const ask = (q) => rl.question(q, { signal: abort.signal });
+  let parsed;
   try {
-    const first = context.pages()[0] || (await context.newPage());
-    console.log(
-      "\n  VNU Lib  ·  Sign in and open the theses you have permission to save.\n",
+    parsed = parseArgs({
+      allowPositionals: true,
+      options: {
+        json: { type: "boolean" },
+        help: { type: "boolean", short: "h" },
+        version: { type: "boolean" },
+        page: { type: "string", short: "p" },
+        dir: { type: "string", short: "d" },
+        output: { type: "string", short: "o" },
+      },
+    });
+  } catch (e) {
+    usage(e.message);
+  }
+  const { positionals, values: v } = parsed;
+  let [cmd, ...args] = positionals;
+  if (v.version)
+    return out(
+      { version: require("./package.json").version },
+      require("./package.json").version,
     );
-    await first
-      .goto(home, { waitUntil: "commit", timeout: 15000 })
-      .catch(() =>
-        console.log("Check your connection and reload the library."),
+  if (cmd === "help") {
+    cmd = args.shift();
+    v.help = true;
+  }
+  if (cmd && !Object.hasOwn(help, cmd))
+    usage("Unknown command. Run vnu-lib --help.");
+  if (v.help || (!cmd && (!process.stdin.isTTY || json)))
+    return out(
+      cmd ? { usage: help[cmd] } : help,
+      "vnu-lib  ·  " +
+        (cmd
+          ? help[cmd]
+          : "VNU thesis library\n\n" + Object.values(help).join("\n")) +
+        "\n\n--json  Machine-readable stdout, no prompts. Exit 0 success, 1 failure, 2 usage, 3 login required.",
+    );
+  if (v.output && v.dir) usage("Choose either --dir or --output.");
+  if ((v.dir || v.output) && cmd !== "download")
+    usage("Use --dir and --output with download.");
+  if (v.page && !["list", "search"].includes(cmd))
+    usage("Use --page with list or search.");
+  if (args.length && !["search", "download"].includes(cmd))
+    usage("Unexpected arguments. Run vnu-lib " + cmd + " --help.");
+  if (cmd === "search" && !args.join(" ").trim())
+    usage("Provide search terms.");
+  if (cmd === "download" && !args.length) usage(help.download);
+  const pageNum = Number(v.page ?? 1);
+  if (!Number.isSafeInteger(pageNum) || pageNum < 1)
+    usage("Page must be a positive integer.");
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  if (cmd === "logout") {
+    for (const file of [session, cache]) fs.rmSync(file, { force: true });
+    return out({ stored: false }, "Local login and search results cleared.");
+  }
+  if (cmd === "status")
+    return out(
+      { stored: fs.existsSync(session) },
+      fs.existsSync(session)
+        ? "Session stored locally."
+        : "No session. Run vnu-lib login.",
+    );
+  if (cmd === "results") {
+    const r = load(cache);
+    if (!r) usage("Run vnu-lib list or search first.");
+    return show(r);
+  }
+  if (cmd === "download" && !fs.existsSync(session))
+    throw Object.assign(Error("Run vnu-lib login first."), { code: 3 });
+  const login = cmd === "login";
+  const browser = await chromium.launch({
+    channel: "chromium",
+    headless: !login,
+    chromiumSandbox: true,
+  });
+  const abort = new AbortController();
+  try {
+    const ctx = await browser.newContext({
+      storageState: !login && fs.existsSync(session) ? session : undefined,
+      acceptDownloads: false,
+      deviceScaleFactor: 2,
+    });
+    const page = await ctx.newPage();
+    if (login) {
+      log("Sign in with VNU in Chromium. The window will close automatically.");
+      const authenticated = page.waitForResponse(
+        async (res) =>
+          res.url().startsWith(home + "server/api/authn/status") &&
+          (await res.json().catch(() => null))?.authenticated === true,
+        { timeout: 300000 },
       );
-
-    const folder = values.output
-      ? path.dirname(path.resolve(values.output))
-      : path.join(os.homedir(), "Downloads");
-    if (!values.output) fs.mkdirSync(folder, { recursive: true });
-    let queue;
-    while (!queue) {
-      await ask("Open each thesis in a separate tab, then press Enter › ");
-      const tabs = [];
-      const candidates = context
-        .pages()
-        .filter((t) => t.url().startsWith(home + "server/viewer/"));
-      for (const tab of candidates) {
-        const url = tab.url().split("#")[0];
-        const meta = await tab.evaluate(inspect).catch(() => null);
-        if (meta?.count) tabs.push({ ...meta, tab, url });
-      }
-      if (tabs.length < candidates.length)
-        console.log(
-          candidates.length -
-            tabs.length +
-            " reader tabs still loading. Refresh the list when ready.",
-        );
-      if (!tabs.length) {
-        console.log("No thesis pages found. Open the full VNU reader.");
-        continue;
-      }
-      queue = await choose(
-        tabs,
-        {
-          folder,
-          output: values.output && path.resolve(values.output),
-          title: clean(positionals.join(" ")),
-        },
-        ask,
+      await Promise.all([
+        authenticated,
+        page.goto(home + "login", { waitUntil: "domcontentloaded" }),
+      ]);
+      await page.waitForTimeout(800);
+      const state = await ctx.storageState();
+      state.cookies = state.cookies.filter((c) =>
+        /(^|\.)vnulib\.edu\.vn$/.test(c.domain),
       );
+      state.origins = state.origins.filter(
+        (o) => o.origin === new URL(home).origin,
+      );
+      store(session, state);
+      return out({ stored: true }, 'Signed in. Try vnu-lib search "đồ thị".');
     }
-    rl.close();
-    if (!queue.length) return;
-    const total = queue.length;
-    let completed = 0;
-    while (queue.length) {
-      console.log("\nSpace pause/resume · S skip · Ctrl+C stop");
-      const failed = [];
-      for (const [i, job] of queue.entries()) {
-        if (abort.signal.aborted) break;
-        console.log("\n" + (i + 1) + "/" + queue.length + "  " + job.title);
-        try {
-          await capture(job, abort);
-          completed++;
-        } catch (error) {
-          if (job.cancel && !job.skip) {
-            abort.abort();
-            break;
-          }
-          if (job.skip) {
-            console.log("\nSkipped");
+    let jobs = [];
+    const find = async (q, n) => {
+      if (page.url() === "about:blank")
+        await page.goto(home + "home", { waitUntil: "domcontentloaded" });
+      const r = await search(page, q, n);
+      store(cache, r);
+      return r;
+    };
+    if (cmd === "search" || cmd === "list")
+      return show(await find(args.join(" "), pageNum));
+    if (!cmd) {
+      const rl = readline.createInterface({
+        input: process.stdin,
+        output: process.stderr,
+      });
+      rl.on("SIGINT", () => abort.abort());
+      const ask = (q) => rl.question(q, { signal: abort.signal });
+      try {
+        log(
+          "VNU Lib  ·  " +
+            (fs.existsSync(session)
+              ? "Session stored"
+              : "Run vnu-lib login before downloading"),
+        );
+        let query = (await ask("Search theses (Enter for recent) › ")).trim(),
+          number = 1;
+        while (true) {
+          const r = await find(query, number);
+          show(r);
+          const pick = (
+            await ask(
+              "Numbers or all to save · n/p page · / search · q quit › ",
+            )
+          ).trim();
+          if (pick === "q") return;
+          if (pick === "/") {
+            query = (await ask("Search › ")).trim();
+            number = 1;
             continue;
           }
-          console.error("\n" + clean(error.message));
-          failed.push(job);
+          if (pick === "n" || pick === "p") {
+            number = Math.max(
+              1,
+              Math.min(r.pages, number + (pick === "n" ? 1 : -1)),
+            );
+            continue;
+          }
+          try {
+            jobs = select(r.rows, pick);
+            break;
+          } catch (e) {
+            log(e.message);
+          }
+        }
+      } finally {
+        rl.close();
+      }
+    } else {
+      const ids = args.join(",").split(",");
+      if (
+        ids.every((id) =>
+          /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id),
+        )
+      ) {
+        await page.goto(home + "home", { waitUntil: "domcontentloaded" });
+        for (const id of new Set(ids)) {
+          const record = await page.evaluate(async (id) => {
+            const res = await fetch("/server/api/core/items/" + id);
+            return res.ok ? res.json() : null;
+          }, id);
+          if (!record?.name) throw Error("Item unavailable: " + id);
+          jobs.push({ id, title: clean(record.name) });
+        }
+      } else {
+        const r = load(cache);
+        if (!r) usage("Run vnu-lib list or search first, or pass a UUID.");
+        try {
+          jobs = select(r.rows, args.join(","));
+        } catch (e) {
+          usage(e.message);
         }
       }
-      if (!failed.length || abort.signal.aborted) break;
-      const retry = prompt();
-      retry.on("SIGINT", stop);
+    }
+    if (!fs.existsSync(session))
+      throw Object.assign(Error("Run vnu-lib login first."), { code: 3 });
+    if (
+      v.output &&
+      (jobs.length !== 1 ||
+        !/[.]pdf$/i.test(v.output) ||
+        fs.existsSync(v.output))
+    )
+      usage("Use -o with one thesis and a new .pdf filename.");
+    const folder = path.resolve(
+      v.dir ||
+        (v.output
+          ? path.dirname(v.output)
+          : path.join(os.homedir(), "Downloads")),
+    );
+    fs.mkdirSync(folder, { recursive: true });
+    const queue = plan(jobs, folder, v.output && path.resolve(v.output));
+    const files = [],
+      failed = [];
+    const interactive = !!process.stdin.isTTY && !json;
+    if (interactive) log("Space pause/resume · S skip · Ctrl+C stop");
+    for (const [i, job] of queue.entries()) {
+      log("\n" + (i + 1) + "/" + queue.length + "  " + job.title);
       try {
-        const answer = await retry.question(
-          "Retry " + failed.length + " failed exports? [Y/n] › ",
-          { signal: abort.signal },
-        );
-        if (!/^(y|yes)?$/i.test(answer.trim())) break;
-        queue = failed;
+        Object.assign(job, await openReader(ctx, job));
+        await capture(job, abort, interactive);
+        files.push({
+          id: job.id,
+          file: job.file,
+          pages: job.count,
+          warnings: job.warnings,
+        });
+      } catch (e) {
+        const message = job.skip ? "Skipped" : clean(e.message.split("\n")[0]);
+        failed.push({ id: job.id, error: message });
+        log(message);
+        if (job.cancel && !job.skip) break;
       } finally {
-        retry.close();
+        await Promise.all(
+          ctx
+            .pages()
+            .filter((p) => p !== page)
+            .map((p) => p.close().catch(() => {})),
+        );
       }
     }
-    console.log("\n" + completed + " of " + total + " saved to " + folder);
-    if (completed < total) process.exitCode = 1;
+    out(
+      { files, failed },
+      files.length + " of " + queue.length + " saved to " + folder,
+    );
+    if (failed.length) {
+      process.exitCode = 1;
+      log("Retry: vnu-lib download " + failed.map((f) => f.id).join(" "));
+    }
   } finally {
-    rl.close();
-    await context.close();
+    await browser.close();
   }
 }
-
-async function capture(job, abort) {
+async function capture(job, abort, interactive) {
   const { tab, url, file } = job;
+  job.warnings = [];
   const cancel = () => {
     job.cancel = true;
   };
@@ -162,7 +330,7 @@ async function capture(job, abort) {
   let done = 0;
   const start = Date.now();
   const show = () =>
-    process.stdout.write(
+    process.stderr.write(
       "\r\x1b[K" +
         (job.paused ? "Paused" : "Saving") +
         "  " +
@@ -190,12 +358,14 @@ async function capture(job, abort) {
       job.paused = false;
     } else if (b.includes(32)) {
       job.paused = !job.paused;
-      show();
+      if (interactive) show();
     }
   };
-  input.setRawMode(true);
-  input.resume();
-  input.on("data", keys);
+  if (interactive) {
+    input.setRawMode(true);
+    input.resume();
+    input.on("data", keys);
+  }
 
   try {
     await tab.bringToFront();
@@ -215,7 +385,7 @@ async function capture(job, abort) {
         await new Promise((r) => setTimeout(r, 500));
       }
     });
-    show();
+    if (interactive) show();
     await save(
       job,
       async (i) => {
@@ -224,25 +394,34 @@ async function capture(job, abort) {
         return tab.evaluate(inspect, i);
       },
       (state) => {
-        if (state.warning) console.log("\n" + state.warning);
+        if (state.warning) {
+          job.warnings.push(state.warning);
+          log("\n" + state.warning);
+        }
         if (state.done) {
           done = state.done;
-          show();
+          if (interactive) show();
         }
-        if (state.writing) process.stdout.write("\r\x1b[KWriting PDF…");
+        if (interactive && state.writing)
+          process.stderr.write("\r\x1b[KWriting PDF…");
       },
     );
-    console.log("\r\x1b[KSaved " + file);
+    log("\r\x1b[KSaved " + file);
   } finally {
     abort.signal.removeEventListener("abort", cancel);
     process.off("SIGTERM", cancel);
     process.off("SIGINT", cancel);
-    input.off("data", keys);
-    input.setRawMode(false);
-    input.pause();
+    if (interactive) {
+      input.off("data", keys);
+      input.setRawMode(false);
+      input.pause();
+    }
   }
 }
 main().catch((e) => {
-  console.error("\n" + (e.name === "AbortError" ? "Cancelled" : e.message));
-  process.exitCode = 1;
+  const message = clean(e.message.split("\n")[0]);
+  process.exitCode = typeof e.code === "number" ? e.code : 1;
+  if (json)
+    console.log(JSON.stringify({ error: message, code: process.exitCode }));
+  else console.error(message);
 });

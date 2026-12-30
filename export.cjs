@@ -18,7 +18,13 @@ async function save(job, read, progress) {
     const font =
       process.platform === "darwin"
         ? "/System/Library/Fonts/Supplemental/Arial.ttf"
-        : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+        : process.platform === "win32"
+          ? require("node:path").join(
+              process.env.WINDIR || "C:\\Windows",
+              "Fonts",
+              "arial.ttf",
+            )
+          : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
     const seen = new Set();
     let searchable = 0;
     const check = async () => {

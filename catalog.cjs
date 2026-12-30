@@ -1,0 +1,114 @@
+const { clean } = require("./queue.cjs");
+const home = "https://ir.vnulib.edu.vn/";
+const isViewer = (url) => url.startsWith(home + "server/viewer/");
+async function search(page, query, number) {
+  const params = new URLSearchParams({
+    size: "10",
+    page: String(number - 1),
+    dsoType: "item",
+    "f.itemtype": "Khóa luận tốt nghiệp,equals",
+  });
+  if (query) params.set("query", query);
+  else params.set("sort", "dc.date.issued,DESC");
+  const url = home + "server/api/discover/search/objects?" + params;
+  const data = await page.evaluate(async (url) => {
+    const response = await fetch(url, { signal: AbortSignal.timeout(25000) });
+    if (!response.ok) throw Error("Catalog returned HTTP " + response.status);
+    return (await response.json())._embedded.searchResult;
+  }, url);
+  return {
+    query,
+    number,
+    pages: data.page.totalPages,
+    total: data.page.totalElements,
+    rows: data._embedded.objects.map(
+      ({ _embedded: { indexableObject: i } }) => ({
+        id: i.uuid,
+        title: clean(i.name),
+        author: (i.metadata["dc.contributor.author"] || [])
+          .map((x) => clean(x.value))
+          .join(", "),
+        year: clean(i.metadata["dc.date.issued"]?.[0]?.value || "").slice(0, 4),
+      }),
+    ),
+  };
+}
+function select(rows, input) {
+  const ids = new Set();
+  if (input.trim() === "all" && rows.length) return rows;
+  for (const part of input.trim().split(/[,\s]+/)) {
+    const match = /^(\d+)(?:-(\d+))?$/.exec(part);
+    const start = Number(match?.[1]),
+      end = Number(match?.[2] || start);
+    if (!start || start > end || end > rows.length)
+      throw Error("Choose result numbers, e.g. 1,3-5 or all.");
+    for (let i = start; i <= end; i++) ids.add(i - 1);
+  }
+  return [...ids].map((i) => rows[i]);
+}
+async function openReader(context, job) {
+  const item = await context.newPage();
+  try {
+    if (!/^[0-9a-f-]{36}$/i.test(job.id)) throw Error("Invalid catalog ID.");
+    await item.goto(home + "items/" + job.id, {
+      waitUntil: "domcontentloaded",
+    });
+    const control = item
+      .locator(
+        'a[href*="/server/viewer/"],a[href="/login"],a[title*="View" i],button[title*="View" i],a[title*="Xem" i],button[title*="Xem" i]',
+      )
+      .or(
+        item.locator("a,button,[role=button]").filter({
+          hasText:
+            /^\s*(view(?: online| file| full text)?|read(?: online)?|xem(?: trực tuyến| tài liệu| toàn văn)?|đọc trực tuyến)\s*$/i,
+        }),
+      )
+      .filter({ visible: true });
+    await control
+      .first()
+      .waitFor({ timeout: 18000 })
+      .catch(() => {});
+    const links = await control.all();
+    const available = [];
+    for (const el of links) {
+      const href = await el.getAttribute("href");
+      const label = [
+        await el.innerText(),
+        await el.getAttribute("title"),
+        href,
+      ].join(" ");
+      if (
+        href === "/login" ||
+        /view (list|grid)|grid view|list view|view profile/i.test(label)
+      )
+        continue;
+      available.push({ el, label });
+    }
+    if (!available.length)
+      throw Error(
+        "No online reader available. Check access or run vnu-lib login.",
+      );
+    const target =
+      available.find((x) =>
+        /server\/viewer|online|toàn văn|trực tuyến/i.test(x.label),
+      ) || available[0];
+    await target.el.click({ timeout: 8000 });
+    const deadline = Date.now() + 20000;
+    while (Date.now() < deadline) {
+      const reader = context.pages().find((t) => isViewer(t.url()));
+      if (reader) {
+        await reader
+          .locator(".page[data-page-number] canvas")
+          .first()
+          .waitFor({ timeout: 30000 });
+        const count = await reader.locator(".page[data-page-number]").count();
+        return { tab: reader, count, url: reader.url().split("#")[0] };
+      }
+      await item.waitForTimeout(150);
+    }
+    throw Error("Reader did not open. Check your access or sign in again.");
+  } catch (error) {
+    throw Error(error.message.split("\n")[0]);
+  }
+}
+module.exports = { home, search, select, openReader };
