@@ -22,6 +22,14 @@ npx playwright install chromium --no-shell
 npm link
 ```
 
+### Update
+
+```sh
+vnu-lib update
+```
+
+Use `vnu-lib update --check` to check without installing. If your version lacks the command, rerun the macOS installer or run `git pull --ff-only` and `npm ci` in your source checkout.
+
 ### Example · save a thesis
 
 Sign in once in Chromium, then paste a VNU thesis link in the terminal.
@@ -33,4 +41,4 @@ vnu-lib "<THESIS_URL>"
 
 Use `vnu-lib list --university UIT` or `vnu-lib search --title "đồ thị" --year 2026`. Add `--pick` for the keyboard picker or `--json` for scripts. Pass multiple IDs or links to `vnu-lib download`.
 
-Run `vnu-lib update --check` to check for releases and `vnu-lib update` to install the latest. Older versions without this command need the installer once.
+Downloads use two capture workers for documents of 50 pages or more and one for shorter documents. Override with `--workers 1` to reduce memory use or `--workers 4` for more parallelism.

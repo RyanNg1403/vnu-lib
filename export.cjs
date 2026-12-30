@@ -1,9 +1,10 @@
+const { orderedPages } = require("./workers.cjs");
 const PDFDocument = require("pdfkit");
 const { pipeline } = require("node:stream/promises");
 const fs = require("node:fs/promises");
 const { createHash, randomUUID } = require("node:crypto");
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-async function save(job, read, progress) {
+async function save(job, readers, progress) {
   const temp = job.file + "." + randomUUID() + ".part";
   const pdf = new PDFDocument({
     autoFirstPage: false,
@@ -32,18 +33,8 @@ async function save(job, read, progress) {
       if (failure) throw failure;
       if (job.cancel) throw Error("Export cancelled");
     };
-    for (let i = 0; i < job.count; i++) {
-      let pageData;
-      for (let attempt = 0; attempt < 10; attempt++) {
-        await check();
-        pageData = await read(i);
-        if (pageData) break;
-        await wait(75);
-      }
-      if (!pageData)
-        throw Error(
-          "Page " + (i + 1) + " did not render. Check the viewer and retry.",
-        );
+    let i = 0;
+    for await (const pageData of orderedPages(job.count, readers, check)) {
       if (pageData.blank) progress({ warning: "Check blank page " + (i + 1) });
       if (pageData.spans.length) searchable++;
       const bytes = Buffer.from(pageData.image.split(",")[1], "base64");
@@ -85,7 +76,7 @@ async function save(job, read, progress) {
         }
         pdf.restore();
       }
-      progress({ done: i + 1 });
+      progress({ done: ++i });
     }
     await check();
     if (searchable < job.count)

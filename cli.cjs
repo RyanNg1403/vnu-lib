@@ -58,7 +58,7 @@ const help = {
     "list [--page N] [--pick]   Browse recent theses, ten per page. " +
     filterHelp,
   download:
-    "download <ID|URL>... [-d DIR | -o FILE.pdf]   Save one or more theses by UUID or VNU item URL. Use -o for one thesis.",
+    "download <ID|URL>... [--workers 1-4] [-d DIR | -o FILE.pdf]   Save one or more theses by UUID or VNU item URL. Use -o for one thesis. Defaults to 2 workers from 50 pages, 1 otherwise.",
 };
 
 function show(r) {
@@ -90,6 +90,7 @@ async function main() {
         ...Object.fromEntries(filterKeys.map((k) => [k, { type: "string" }])),
         check: { type: "boolean" },
         json: { type: "boolean" },
+        workers: { type: "string" },
         pick: { type: "boolean" },
         help: { type: "boolean", short: "h" },
         version: { type: "boolean" },
@@ -198,6 +199,11 @@ async function main() {
     (ids.length !== 1 || !/[.]pdf$/i.test(v.output) || fs.existsSync(v.output))
   )
     usage("Use -o with one thesis and a new .pdf filename.");
+  if (
+    v.workers !== undefined &&
+    (!/^[1-4]$/.test(v.workers) || (cmd !== "download" && !v.pick))
+  )
+    usage("Use --workers 1 to 4 with a download or --pick.");
   const pageNum = Number(v.page ?? 1);
   if (!Number.isSafeInteger(pageNum) || pageNum < 1)
     usage("Page must be a positive integer.");
@@ -293,7 +299,6 @@ async function main() {
       );
       if (!jobs.length) return;
     } else {
-      await page.goto(home + "home", { waitUntil: "domcontentloaded" });
       for (const id of ids) {
         if (id.startsWith(home + "server/viewer/")) {
           const key = new URL(id).searchParams.get("bitsid");
@@ -301,17 +306,15 @@ async function main() {
           continue;
         }
         try {
-          const record = await page.evaluate(async (id) => {
-            const res = await fetch(
-              id.startsWith("VNUHCM/")
-                ? "/server/api/pid/find?id=" + encodeURIComponent(id)
-                : "/server/api/core/items/" + id,
-              {
-                signal: AbortSignal.timeout(20000),
-              },
-            );
-            return res.ok ? res.json() : null;
-          }, id);
+          // Navigate directly to the metadata response instead of loading the full catalog first.
+          const endpoint = id.startsWith("VNUHCM/")
+            ? "pid/find?id=" + encodeURIComponent(id)
+            : "core/items/" + id;
+          const response = await page.goto(home + "server/api/" + endpoint, {
+            waitUntil: "commit",
+            timeout: 20000,
+          });
+          const record = response?.ok() ? await response.json() : null;
           if (
             !record?.name ||
             !thesisId(record.uuid) ||
@@ -363,7 +366,8 @@ async function main() {
             job.file = plan([job], folder)[0].file;
           }
         }
-        await capture(job, abort, interactive);
+        const workers = v.workers ? Number(v.workers) : job.count >= 50 ? 2 : 1;
+        await capture(job, abort, interactive, workers);
         files.push({
           id: job.id,
           file: job.file,
@@ -407,8 +411,8 @@ async function main() {
     await browser.close();
   }
 }
-async function capture(job, abort, interactive) {
-  const { tab, url, file } = job;
+async function capture(job, abort, interactive, workers) {
+  const { tab, file } = job;
   job.warnings = [];
   const cancel = () => {
     job.cancel = true;
@@ -459,43 +463,19 @@ async function capture(job, abort, interactive) {
 
   try {
     await tab.bringToFront();
-    if (tab.url().split("#")[0] !== url)
-      throw Error("Reader changed. Reopen the original thesis.");
-    await tab.evaluate(async () => {
-      const s = document.querySelector("#scaleSelect");
-      const target =
-        devicePixelRatio >= 1.8 ? "1" : devicePixelRatio >= 1.3 ? "1.5" : "2";
-      if (
-        s &&
-        s.value !== target &&
-        Array.from(s.options).some((o) => o.value === target)
-      ) {
-        s.value = target;
-        s.dispatchEvent(new Event("change", { bubbles: true }));
-        await new Promise((r) => setTimeout(r, 500));
-      }
-    });
     if (interactive) show();
-    await save(
-      job,
-      async (i) => {
-        if (tab.url().split("#")[0] !== url)
-          throw Error("The viewer changed. Reopen the thesis and retry.");
-        return tab.evaluate(inspect, i);
-      },
-      (state) => {
-        if (state.warning) {
-          job.warnings.push(state.warning);
-          log("\n" + state.warning);
-        }
-        if (state.done) {
-          done = state.done;
-          if (interactive) show();
-        }
-        if (interactive && state.writing)
-          process.stderr.write("\r\x1b[KWriting PDF…");
-      },
-    );
+    await require("./workers.cjs").capturePages(job, workers, save, (state) => {
+      if (state.warning) {
+        job.warnings.push(state.warning);
+        log("\n" + state.warning);
+      }
+      if (state.done) {
+        done = state.done;
+        if (interactive) show();
+      }
+      if (interactive && state.writing)
+        process.stderr.write("\r\x1b[KWriting PDF…");
+    });
     log("\r\x1b[KSaved " + file);
   } finally {
     abort.signal.removeEventListener("abort", cancel);

@@ -33,7 +33,7 @@ test("capture, title detection, PDF page count and overwrite protection", async 
     const run = (n) =>
       save(
         { ...meta, file, count: n },
-        (i) => page.evaluate(inspect, i),
+        [(i) => page.evaluate(inspect, i)],
         () => {},
       );
     await run(count);
@@ -82,7 +82,11 @@ test("standalone downloads resolve only explicit IDs and URLs", async () => {
     const id = "12345678-1234-1234-1234-123456789011";
     const url =
       "https://ir.vnulib.edu.vn/entities/publication/" + id + "?view=grid";
-    const direct = await cli("download", url, "-d", dir);
+    await assert.rejects(
+      cli("download", url, "--workers", "5"),
+      (e) => e.code === 2,
+    );
+    const direct = await cli("download", url, "--workers", "2", "-d", dir);
     assert.equal(direct.files[0].id, id);
 
     const handle = await cli(
@@ -210,4 +214,72 @@ test("picker fits compact and wide screens with Vietnamese titles", () => {
     assert.ok(text.split("\n").length < height);
     for (const line of text.split("\r\n")) assert.ok(width(line) < cols);
   }
+});
+
+const { orderedPages } = require("./workers.cjs");
+test("parallel capture writes pages in order, retries just the missing page and bounds lookahead", async () => {
+  const first = Promise.withResolvers();
+  const started = [],
+    complete = [];
+  let retry = true;
+  const readers = Array.from({ length: 4 }, (_, worker) => async (i) => {
+    started.push(i);
+    if (i === 0) await first.promise;
+    if (i === 8 && retry) {
+      retry = false;
+      return null;
+    }
+    complete.push(i);
+    return { index: i, worker };
+  });
+  const capture = orderedPages(83, readers, async () => {});
+  const pending = capture.next();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(complete.length > 0);
+  assert.ok(Math.max(...started) < 32);
+  first.resolve();
+  const pages = [(await pending).value];
+  for await (const page of capture) pages.push(page);
+  assert.deepEqual(
+    pages.map((p) => p.index),
+    Array.from({ length: 83 }, (_, i) => i),
+  );
+  assert.equal(new Set(pages.map((p) => p.worker)).size, 4);
+  assert.equal(started.length, 84);
+});
+test("a worker failure aborts the output and removes partial files", async () => {
+  const folder = await fs.mkdtemp(
+    require("node:path").join("smoke-output", "vnu-lib-test-"),
+  );
+  try {
+    const job = {
+      count: 10,
+      file: require("node:path").join(folder, "failed.pdf"),
+      title: "Test",
+    };
+    const error = async () => {
+      throw Error("Reader disconnected");
+    };
+    await assert.rejects(
+      save(job, [error, error], () => {}),
+      /Reader disconnected/,
+    );
+    assert.deepEqual(await fs.readdir(folder), []);
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+});
+test("cancellation and unavailable secondary tabs do not block the writer", async () => {
+  const results = [];
+  for await (const data of orderedPages(
+    7,
+    [async (i) => ({ i }), Promise.resolve(null), new Promise(() => {})],
+    async () => {},
+  ))
+    results.push(data.i);
+  assert.deepEqual(results, [0, 1, 2, 3, 4, 5, 6]);
+  const stopped = orderedPages(10, [async () => null], async () => {
+    throw Error("Cancelled");
+  });
+  await assert.rejects(stopped.next(), /Cancelled/);
 });
