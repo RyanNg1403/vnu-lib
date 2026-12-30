@@ -22,16 +22,14 @@ npx playwright install chromium --no-shell
 npm link
 ```
 
-### Usage
+### Example · save two theses
+
+Sign in once in Chromium. Then search in the terminal and save results 1 and 3 to Downloads.
 
 ```sh
 vnu-lib login
-vnu-lib list
 vnu-lib search "đồ thị tri thức"
-vnu-lib results
-vnu-lib download 1,3-5
+vnu-lib download 1,3
 ```
 
-Only login opens Chromium. Run `vnu-lib` for interactive search. Use `--page 2` to browse, `-d DIR` to set a download folder, and `logout` to clear the local session.
-
-For scripts, use `search --json` and pass `rows[].id` to `download --json`. Numbers refer to the last result page. See `vnu-lib help download`.
+Use `vnu-lib list` to browse recent theses or `vnu-lib results` to review the last page. For scripts, use `--json` and download by ID.
