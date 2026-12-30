@@ -36,7 +36,7 @@ Sign in once in Chromium, then paste a VNU thesis link in the terminal.
 
 ```sh
 vnu-lib login
-vnu-lib "<THESIS_URL>"
+vnu-lib "<THESIS_URL>" -o "my-thesis.pdf"
 ```
 
 Use `vnu-lib list --university UIT` or `vnu-lib search --title "đồ thị" --year 2026`. Add `--pick` for the keyboard picker or `--json` for scripts. Pass multiple IDs or links to `vnu-lib download`.
