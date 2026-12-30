@@ -26,7 +26,12 @@ function store(file, data) {
   fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600, flag: "wx" });
   fs.renameSync(tmp, file);
 }
-const json = process.argv.slice(2).includes("--json");
+let json = process.argv
+  .slice(2)
+  .join(" ")
+  .split(" -- ")[0]
+  .split(" ")
+  .includes("--json");
 const log = (...args) => {
   if (!json) console.error(...args);
 };
@@ -84,6 +89,7 @@ async function main() {
     usage(e.message);
   }
   const { positionals, values: v } = parsed;
+  json = Boolean(v.json);
   let [cmd, ...args] = positionals;
   if (v.version)
     return out(
@@ -105,8 +111,11 @@ async function main() {
           : "VNU thesis library\n\n" + Object.values(help).join("\n")) +
         "\n\n--json  Machine-readable stdout. Use --pick for interactive selection instead. Exit 0 success, 1 failure, 2 usage, 3 login required.",
     );
+  if (v.dir === "" || v.output === "") usage("Provide a nonempty destination.");
+  if (v.page !== undefined && !/^[1-9]\d*$/.test(v.page))
+    usage("Page must be a positive integer.");
   if (v.output && v.dir) usage("Choose either --dir or --output.");
-  if ((v.dir || v.output) && cmd !== "download")
+  if ((v.dir || v.output) && cmd !== "download" && !(v.dir && v.pick))
     usage("Use --dir and --output with download.");
   if (v.page && !["list", "search"].includes(cmd))
     usage("Use --page with list or search.");
@@ -139,6 +148,11 @@ async function main() {
           ),
         ]
       : [];
+  if (
+    v.output &&
+    (ids.length !== 1 || !/[.]pdf$/i.test(v.output) || fs.existsSync(v.output))
+  )
+    usage("Use -o with one thesis and a new .pdf filename.");
   const pageNum = Number(v.page ?? 1);
   if (!Number.isSafeInteger(pageNum) || pageNum < 1)
     usage("Page must be a positive integer.");
@@ -165,6 +179,12 @@ async function main() {
     chromiumSandbox: true,
   });
   const abort = new AbortController();
+  const stop = () => {
+    abort.abort();
+    void browser.close().catch(() => {});
+  };
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
   try {
     const ctx = await browser.newContext({
       storageState: !login && fs.existsSync(session) ? session : undefined,
@@ -196,6 +216,7 @@ async function main() {
       return out({ stored: true }, 'Signed in. Try vnu-lib search "đồ thị".');
     }
     let jobs = [];
+    const failed = [];
     const find = async (q, n) => {
       if (page.url() === "about:blank")
         await page.goto(home + "home", { waitUntil: "domcontentloaded" });
@@ -224,6 +245,13 @@ async function main() {
         while (true) {
           const r = await find(query, number);
           show(r, true);
+          if (!r.rows.length) {
+            const next = await ask("New search (Enter to quit) › ");
+            if (!next.trim()) return;
+            query = next.trim();
+            number = 1;
+            continue;
+          }
           const pick = (
             await ask(
               "Select 1,3-5 or all to save · n/p page · / search · q quit › ",
@@ -255,23 +283,29 @@ async function main() {
     } else {
       await page.goto(home + "home", { waitUntil: "domcontentloaded" });
       for (const id of ids) {
-        const record = await page.evaluate(async (id) => {
-          const res = await fetch("/server/api/core/items/" + id);
-          return res.ok ? res.json() : null;
-        }, id);
-        if (!record?.name) throw Error("Item unavailable: " + id);
-        jobs.push({ id, title: clean(record.name) });
+        try {
+          const record = await page.evaluate(async (id) => {
+            const res = await fetch("/server/api/core/items/" + id, {
+              signal: AbortSignal.timeout(20000),
+            });
+            return res.ok ? res.json() : null;
+          }, id);
+          if (!record?.name) throw Error("Item unavailable: " + id);
+          jobs.push({
+            id,
+            title: clean(record.name),
+            author: (record.metadata?.["dc.contributor.author"] || [])
+              .map((x) => clean(x.value))
+              .join(", "),
+          });
+        } catch (e) {
+          failed.push({ id, error: clean(e.message.split("\n")[0]) });
+          log("Could not look up " + id);
+        }
       }
     }
     if (!fs.existsSync(session))
       throw Object.assign(Error("Run vnu-lib login first."), { code: 3 });
-    if (
-      v.output &&
-      (jobs.length !== 1 ||
-        !/[.]pdf$/i.test(v.output) ||
-        fs.existsSync(v.output))
-    )
-      usage("Use -o with one thesis and a new .pdf filename.");
     const folder = path.resolve(
       v.dir ||
         (v.output
@@ -280,8 +314,8 @@ async function main() {
     );
     fs.mkdirSync(folder, { recursive: true });
     const queue = plan(jobs, folder, v.output && path.resolve(v.output));
-    const files = [],
-      failed = [];
+    const files = [];
+    const total = queue.length + failed.length;
     const interactive = !!process.stdin.isTTY && !json;
     if (interactive) log("Space pause/resume · S skip · Ctrl+C stop");
     for (const [i, job] of queue.entries()) {
@@ -299,7 +333,12 @@ async function main() {
         const message = job.skip ? "Skipped" : clean(e.message.split("\n")[0]);
         failed.push({ id: job.id, error: message });
         log(message);
-        if (job.cancel && !job.skip) break;
+        if (e.code === 3 || abort.signal.aborted || (job.cancel && !job.skip)) {
+          if (e.code === 3) process.exitCode = 3;
+          for (const rest of queue.slice(i + 1))
+            failed.push({ id: rest.id, error: "Not started" });
+          break;
+        }
       } finally {
         await Promise.all(
           ctx
@@ -311,13 +350,15 @@ async function main() {
     }
     out(
       { files, failed },
-      files.length + " of " + queue.length + " saved to " + folder,
+      files.length + " of " + total + " saved to " + folder,
     );
     if (failed.length) {
-      process.exitCode = 1;
+      process.exitCode ||= 1;
       log("Retry: vnu-lib download " + failed.map((f) => f.id).join(" "));
     }
   } finally {
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
     await browser.close();
   }
 }

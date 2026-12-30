@@ -45,7 +45,8 @@ chromium.launch = async (options) => {
       if (p.startsWith("/items/"))
         return route.fulfill({
           contentType: "text/html",
-          body: '<a target="_blank" href="/server/viewer/">View online</a><script>if(!localStorage.login)document.body.innerHTML=""</script>',
+          body: `<a href="/login">Log in</a><button title="View list">List</button>
+          <script>setTimeout(()=>{document.body.innerHTML=localStorage.login?'<a target="_blank" href="/server/viewer/">View online</a>':'<a href="/login">Login for download items</a>'},150)</script>`,
         });
       if (p.startsWith("/server/viewer/"))
         return route.fulfill({ path: "fixture.html" });

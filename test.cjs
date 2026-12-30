@@ -122,6 +122,15 @@ test("standalone downloads resolve only explicit IDs and URLs", async () => {
     assert.equal(batch.files[1].pages, 2);
     const single = await cli("download", result.rows[0].id, "-d", dir);
     assert.equal(single.files.length, 1);
+
+    await fs.writeFile(
+      require("node:path").join(dir, "session.json"),
+      JSON.stringify({ cookies: [], origins: [] }),
+    );
+    await assert.rejects(
+      cli("download", ...result.rows.map((r) => r.id), "-d", dir),
+      (e) => e.code === 3 && JSON.parse(e.stdout).failed.length === 2,
+    );
     assert.equal((await cli("logout")).stored, false);
     assert.equal((await cli("status")).stored, false);
   } finally {

@@ -44,7 +44,7 @@ function thesisId(value) {
     }
     if (url.origin !== new URL(home).origin || url.username || url.password)
       return null;
-    id = /^\/(?:items|entities\/publication)\/([^/]+)\/?$/.exec(
+    id = /^\/(?:items|entities\/publication)\/([^/]+)(?:\/full)?\/?$/.exec(
       url.pathname,
     )?.[1];
   }
@@ -74,13 +74,18 @@ async function openReader(context, job) {
     });
     const control = item
       .locator(
-        'a[href*="/server/viewer/"],a[href="/login"],a[title*="View" i],button[title*="View" i],a[title*="Xem" i],button[title*="Xem" i]',
+        'a[href*="/server/viewer/"],a[href="/login"]:has-text("Login for download"),a[title*="View" i],button[title*="View" i],a[title*="Xem" i],button[title*="Xem" i]',
       )
       .or(
         item.locator("a,button,[role=button]").filter({
           hasText:
             /^\s*(view(?: online| file| full text)?|read(?: online)?|xem(?: trực tuyến| tài liệu| toàn văn)?|đọc trực tuyến)\s*$/i,
         }),
+      )
+      .and(
+        item.locator(
+          ':not([title*="grid" i],[title*="list" i],[title*="profile" i])',
+        ),
       )
       .filter({ visible: true });
     await control
@@ -103,6 +108,13 @@ async function openReader(context, job) {
         continue;
       available.push({ el, label });
     }
+    if (
+      !available.length &&
+      (await item.locator('a[href="/login"]').filter({ visible: true }).count())
+    )
+      throw Object.assign(Error("Session expired. Run vnu-lib login."), {
+        code: 3,
+      });
     if (!available.length)
       throw Error(
         "No online reader available. Check access or run vnu-lib login.",
@@ -127,6 +139,7 @@ async function openReader(context, job) {
     }
     throw Error("Reader did not open. Check your access or sign in again.");
   } catch (error) {
+    if (error.code === 3) throw error;
     throw Error(error.message.split("\n")[0]);
   }
 }
