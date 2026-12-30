@@ -1,15 +1,59 @@
 const { clean } = require("./queue.cjs");
 const home = "https://ir.vnulib.edu.vn/";
 const isViewer = (url) => url.startsWith(home + "server/viewer/");
-async function search(page, query, number) {
+const universities = {
+  AGU: "cce82629-20e2-4ae2-bb21-18e43461c19d",
+  HCMUS: "34105a17-5ab6-4065-ade6-329ab104f5ff",
+  HCMUT: "7fe51339-b951-4a4d-a5f3-95d352355098",
+  UEL: "551454b0-852c-4ee3-8dd1-616894cce487",
+  UHS: "9ef47cce-3148-4abe-906b-905ddef50e2c",
+  UIT: "7e20aed1-64c3-4752-b35a-950144add418",
+};
+const fields = {
+  author: "author",
+  title: "title",
+  subject: "subject",
+  topic: "topic",
+  year: "dateIssued",
+  type: "itemtype",
+};
+function searchParams(query, number, filters = {}) {
   const params = new URLSearchParams({
     size: "10",
     page: String(number - 1),
     dsoType: "item",
-    "f.itemtype": "Khóa luận tốt nghiệp,equals",
   });
+
+  const uni = filters.university?.toUpperCase();
+  if (uni) params.set("scope", universities[uni]);
+  if (!uni || uni === "UHS")
+    params.set("f.itemtype", "Khóa luận tốt nghiệp,equals");
+  for (const [key, field] of Object.entries(fields)) {
+    const value = filters[key];
+    if (value)
+      params.set(
+        "f." + field,
+        value + (["year", "type"].includes(key) ? ",equals" : ",contains"),
+      );
+  }
+  if (filters.type === "all") params.delete("f.itemtype");
   if (query) params.set("query", query);
-  else params.set("sort", "dc.date.issued,DESC");
+  const order = filters.sort || (query ? "relevance" : "newest");
+  if (order !== "relevance")
+    params.set(
+      "sort",
+      {
+        newest: "dc.date.issued,DESC",
+        oldest: "dc.date.issued,ASC",
+        recent: "dc.date.accessioned,DESC",
+        title: "dc.title,ASC",
+      }[order],
+    );
+  return params;
+}
+async function search(page, query, number, filters = {}) {
+  const params = searchParams(query, number, filters);
+
   const url = home + "server/api/discover/search/objects?" + params;
   const data = await page.evaluate(async (url) => {
     const response = await fetch(url, { signal: AbortSignal.timeout(25000) });
@@ -18,6 +62,7 @@ async function search(page, query, number) {
   }, url);
   return {
     query,
+    filters,
     number,
     pages: data.page.totalPages,
     total: data.page.totalElements,
@@ -44,6 +89,15 @@ function thesisId(value) {
     }
     if (url.origin !== new URL(home).origin || url.username || url.password)
       return null;
+
+    const handle = /^\/handle\/VNUHCM\/(\d+)\/?$/i.exec(url.pathname);
+    if (handle) return "VNUHCM/" + handle[1];
+    if (
+      url.pathname === "/server/viewer/" &&
+      url.searchParams.get("doc") &&
+      /^[0-9a-f-]{36}$/i.test(url.searchParams.get("bitsid"))
+    )
+      return url.href;
     id = /^\/(?:items|entities\/publication)\/([^/]+)(?:\/full)?\/?$/.exec(
       url.pathname,
     )?.[1];
@@ -68,6 +122,25 @@ function select(rows, input) {
 async function openReader(context, job) {
   const item = await context.newPage();
   try {
+    if (job.viewer) {
+      await item
+        .goto(job.viewer, { waitUntil: "domcontentloaded", timeout: 30000 })
+        .catch(() => {
+          throw Error("Could not load viewer link.");
+        });
+      await item
+        .locator(".page[data-page-number] canvas")
+        .first()
+        .waitFor({ timeout: 30000 })
+        .catch(() => {
+          throw Error("Reader unavailable. Try the thesis item URL.");
+        });
+      return {
+        tab: item,
+        count: await item.locator(".page[data-page-number]").count(),
+        url: item.url().split("#")[0],
+      };
+    }
     if (!/^[0-9a-f-]{36}$/i.test(job.id)) throw Error("Invalid catalog ID.");
     await item.goto(home + "items/" + job.id, {
       waitUntil: "domcontentloaded",
@@ -143,4 +216,13 @@ async function openReader(context, job) {
     throw Error(error.message.split("\n")[0]);
   }
 }
-module.exports = { thesisId, home, search, select, openReader };
+module.exports = {
+  universities,
+  fields,
+  searchParams,
+  thesisId,
+  home,
+  search,
+  select,
+  openReader,
+};

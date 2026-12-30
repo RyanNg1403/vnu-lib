@@ -84,6 +84,19 @@ test("standalone downloads resolve only explicit IDs and URLs", async () => {
       "https://ir.vnulib.edu.vn/entities/publication/" + id + "?view=grid";
     const direct = await cli("download", url, "-d", dir);
     assert.equal(direct.files[0].id, id);
+
+    const handle = await cli(
+      "https://ir.vnulib.edu.vn/handle/VNUHCM/000000000000",
+      "-d",
+      dir,
+    );
+    assert.equal(handle.files[0].id, id);
+    const rendered = await cli(
+      "https://ir.vnulib.edu.vn/server/viewer/?doc=123&bitsid=" + id,
+      "-d",
+      dir,
+    );
+    assert.equal(rendered.files[0].pages, 2);
     const result = await cli("search", "test");
     assert.equal(result.rows.length, 2);
 
@@ -135,5 +148,66 @@ test("standalone downloads resolve only explicit IDs and URLs", async () => {
     assert.equal((await cli("status")).stored, false);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+test("catalog filters compose and preserve university scope", () => {
+  const { searchParams, universities } = require("./catalog.cjs");
+  const params = searchParams("học", 2, {
+    university: "uit",
+    title: "truy vấn",
+    year: "2026",
+    author: "Trương",
+    subject: "Tin",
+    topic: "AI",
+    type: "Khóa luận tốt nghiệp",
+    sort: "recent",
+  });
+  for (const [key, val] of Object.entries({
+    scope: universities.UIT,
+    page: "1",
+    query: "học",
+    "f.title": "truy vấn,contains",
+    "f.dateIssued": "2026,equals",
+    "f.author": "Trương,contains",
+    "f.subject": "Tin,contains",
+    "f.topic": "AI,contains",
+    "f.itemtype": "Khóa luận tốt nghiệp,equals",
+    sort: "dc.date.accessioned,DESC",
+  }))
+    assert.equal(params.get(key), val);
+});
+test("updates never downgrade or accept invalid tags", () => {
+  const { newer } = require("./update.cjs");
+  assert.equal(newer("3.10.0", "3.9.0"), true);
+  assert.equal(newer("3.0.0", "3.1.0"), false);
+  assert.equal(newer("3.1.0", "3.1.0"), false);
+  assert.throws(() => newer("dev", "3.0.0"));
+});
+test("picker fits compact and wide screens with Vietnamese titles", () => {
+  const { render } = require("./picker.cjs"),
+    width = require("string-width").default;
+  const rows = Array.from({ length: 10 }, (_, i) => ({
+    id: i,
+    title: "Đồ thị tri thức ".repeat(15),
+    author: "Tác giả mẫu",
+    year: "2026",
+  }));
+  for (const [cols, height] of [
+    [40, 10],
+    [65, 15],
+    [114, 27],
+  ]) {
+    const text = render(
+      {
+        result: { rows, number: 1, pages: 2, total: 20 },
+        cursor: 9,
+        selected: new Map([[9, rows[9]]]),
+      },
+      cols,
+      height,
+    );
+    assert.ok(text.includes("✓"));
+    assert.ok(text.split("\n").length < height);
+    for (const line of text.split("\r\n")) assert.ok(width(line) < cols);
   }
 });

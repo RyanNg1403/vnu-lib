@@ -2,11 +2,10 @@
 const { chromium } = require("playwright"),
   os = require("node:os"),
   path = require("node:path"),
-  fs = require("node:fs"),
-  readline = require("node:readline/promises");
+  fs = require("node:fs");
 const { parseArgs } = require("node:util");
 const { plan, clean } = require("./queue.cjs"),
-  { home, search, select, openReader, thesisId } = require("./catalog.cjs"),
+  { home, search, openReader, thesisId } = require("./catalog.cjs"),
   inspect = require("./viewer.cjs"),
   save = require("./export.cjs");
 const root =
@@ -39,31 +38,43 @@ const out = (obj, text) => console.log(json ? JSON.stringify(obj) : text);
 const usage = (message) => {
   throw Object.assign(Error(message), { code: 2 });
 };
+const filterKeys = [
+  "university",
+  "sort",
+  ...Object.keys(require("./catalog.cjs").fields),
+];
+const filterHelp =
+  "Filters: --university UIT|UEL|HCMUS|HCMUT|UHS|AGU, --year YYYY, --author, --title, --subject, --type, --topic. Sort with --sort recent|newest|oldest|title|relevance.";
 const help = {
+  update:
+    "update [--check]   Install the latest stable release, or check without installing.",
   login: "login   Sign in once in Chromium. Session saved locally.",
   logout: "logout   Forget the local session.",
   status: "status   Show whether a local session is stored.",
   search:
-    "search <words> [--page N] [--pick]   Search undergraduate theses by title, author or keyword.",
-  list: "list [--page N] [--pick]   Browse recent theses, ten per page.",
+    "search <words> [--page N] [--pick]   Search undergraduate theses by title, author or keyword. " +
+    filterHelp,
+  list:
+    "list [--page N] [--pick]   Browse recent theses, ten per page. " +
+    filterHelp,
   download:
     "download <ID|URL>... [-d DIR | -o FILE.pdf]   Save one or more theses by UUID or VNU item URL. Use -o for one thesis.",
 };
 
-function show(r, interactive = false) {
+function show(r) {
   const lines = [
     r.total + " theses · page " + r.number + " of " + Math.max(1, r.pages),
   ];
-  for (const [index, item] of r.rows.entries()) {
+  for (const item of r.rows) {
     lines.push(
       "",
-      (interactive ? index + 1 + ". " : "") + item.title,
+      item.title,
       "   " + [item.author, item.year].filter(Boolean).join(" · "),
     );
-    if (!interactive) lines.push("   " + item.id);
+    lines.push("   " + item.id);
   }
   if (!r.rows.length) lines.push("No matches. Try fewer keywords.");
-  else if (!interactive)
+  else
     lines.push(
       "",
       "Save the first thesis with vnu-lib download " + r.rows[0].id,
@@ -76,6 +87,8 @@ async function main() {
     parsed = parseArgs({
       allowPositionals: true,
       options: {
+        ...Object.fromEntries(filterKeys.map((k) => [k, { type: "string" }])),
+        check: { type: "boolean" },
         json: { type: "boolean" },
         pick: { type: "boolean" },
         help: { type: "boolean", short: "h" },
@@ -91,6 +104,10 @@ async function main() {
   const { positionals, values: v } = parsed;
   json = Boolean(v.json);
   let [cmd, ...args] = positionals;
+  if (cmd && (/^https?:\/\//i.test(cmd) || thesisId(cmd))) {
+    args.unshift(cmd);
+    cmd = "download";
+  }
   if (v.version)
     return out(
       { version: require("./package.json").version },
@@ -102,15 +119,38 @@ async function main() {
   }
   if (cmd && !Object.hasOwn(help, cmd))
     usage("Unknown command. Run vnu-lib --help.");
-  if (v.help || (!cmd && (!process.stdin.isTTY || json)))
+  if (v.help || !cmd)
     return out(
       cmd ? { usage: help[cmd] } : help,
       "vnu-lib  ·  " +
         (cmd
           ? help[cmd]
-          : "VNU thesis library\n\n" + Object.values(help).join("\n")) +
+          : "VNU thesis library\n\nvnu-lib <URL>   Save a thesis directly.\n" +
+            Object.values(help).join("\n")) +
         "\n\n--json  Machine-readable stdout. Use --pick for interactive selection instead. Exit 0 success, 1 failure, 2 usage, 3 login required.",
     );
+  const filters = Object.fromEntries(
+    filterKeys.filter((k) => v[k] !== undefined).map((k) => [k, v[k].trim()]),
+  );
+  if (Object.keys(filters).length && !["search", "list"].includes(cmd))
+    usage("Use filters with list or search.");
+  if (Object.values(filters).some((x) => !x))
+    usage("Provide a value for each filter.");
+  if (
+    filters.university &&
+    !Object.hasOwn(
+      require("./catalog.cjs").universities,
+      filters.university.toUpperCase(),
+    )
+  )
+    usage(filterHelp);
+  if (filters.year && !/^\d{4}$/.test(filters.year)) usage("Use --year YYYY.");
+  if (
+    filters.sort &&
+    !["recent", "newest", "oldest", "title", "relevance"].includes(filters.sort)
+  )
+    usage(filterHelp);
+  if (v.check && cmd !== "update") usage("Use --check with update.");
   if (v.dir === "" || v.output === "") usage("Provide a nonempty destination.");
   if (v.page !== undefined && !/^[1-9]\d*$/.test(v.page))
     usage("Page must be a positive integer.");
@@ -121,7 +161,11 @@ async function main() {
     usage("Use --page with list or search.");
   if (args.length && !["search", "download"].includes(cmd))
     usage("Unexpected arguments. Run vnu-lib " + cmd + " --help.");
-  if (cmd === "search" && !args.join(" ").trim())
+  if (
+    cmd === "search" &&
+    !args.join(" ").trim() &&
+    !Object.keys(filters).length
+  )
     usage("Provide search terms.");
   if (cmd === "download" && !args.length) usage(help.download);
 
@@ -130,7 +174,8 @@ async function main() {
     (!["search", "list"].includes(cmd) ||
       json ||
       !process.stdin.isTTY ||
-      !process.stdout.isTTY)
+      !process.stdout.isTTY ||
+      !process.stderr.isTTY)
   )
     usage("--pick requires an interactive search or list without --json.");
   const ids =
@@ -141,7 +186,7 @@ async function main() {
               const id = thesisId(arg);
               if (!id)
                 usage(
-                  "Expected a thesis UUID or VNU item URL. For numbered selection, run vnu-lib search <words> --pick.",
+                  "Expected a thesis UUID or VNU item URL. For keyboard selection, run vnu-lib search <words> --pick.",
                 );
               return id;
             }),
@@ -156,6 +201,21 @@ async function main() {
   const pageNum = Number(v.page ?? 1);
   if (!Number.isSafeInteger(pageNum) || pageNum < 1)
     usage("Page must be a positive integer.");
+  if (cmd === "update") {
+    const status = await require("./update.cjs").update(v.check);
+    return out(
+      status,
+      status.updated
+        ? "Updated to " + status.latest
+        : status.available
+          ? "Available: " +
+            status.latest +
+            " (installed " +
+            status.current +
+            ")"
+          : "No newer release. Installed " + status.current,
+    );
+  }
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   if (cmd === "logout") {
     for (const file of [session, path.join(root, "results.json")])
@@ -220,79 +280,47 @@ async function main() {
     const find = async (q, n) => {
       if (page.url() === "about:blank")
         await page.goto(home + "home", { waitUntil: "domcontentloaded" });
-      return search(page, q, n);
+      return search(page, q, n, filters);
     };
     if (!v.pick && (cmd === "search" || cmd === "list"))
       return show(await find(args.join(" "), pageNum));
-    if (!cmd || v.pick) {
-      const rl = readline.createInterface({
-        input: process.stdin,
-        output: process.stderr,
-      });
-      rl.on("SIGINT", () => abort.abort());
-      const ask = (q) => rl.question(q, { signal: abort.signal });
-      try {
-        log(
-          "VNU Lib  ·  " +
-            (fs.existsSync(session)
-              ? "Session stored"
-              : "Run vnu-lib login before downloading"),
-        );
-        let query = v.pick
-            ? args.join(" ")
-            : (await ask("Search theses (Enter for recent) › ")).trim(),
-          number = pageNum;
-        while (true) {
-          const r = await find(query, number);
-          show(r, true);
-          if (!r.rows.length) {
-            const next = await ask("New search (Enter to quit) › ");
-            if (!next.trim()) return;
-            query = next.trim();
-            number = 1;
-            continue;
-          }
-          const pick = (
-            await ask(
-              "Select 1,3-5 or all to save · n/p page · / search · q quit › ",
-            )
-          ).trim();
-          if (pick === "q") return;
-          if (pick === "/") {
-            query = (await ask("Search › ")).trim();
-            number = 1;
-            continue;
-          }
-          if (pick === "n" || pick === "p") {
-            number = Math.max(
-              1,
-              Math.min(r.pages, number + (pick === "n" ? 1 : -1)),
-            );
-            continue;
-          }
-          try {
-            jobs = select(r.rows, pick);
-            break;
-          } catch (e) {
-            log(e.message);
-          }
-        }
-      } finally {
-        rl.close();
-      }
+    if (v.pick) {
+      jobs = await require("./picker.cjs").pick(
+        find,
+        args.join(" "),
+        pageNum,
+        abort.signal,
+      );
+      if (!jobs.length) return;
     } else {
       await page.goto(home + "home", { waitUntil: "domcontentloaded" });
       for (const id of ids) {
+        if (id.startsWith(home + "server/viewer/")) {
+          const key = new URL(id).searchParams.get("bitsid");
+          jobs.push({ id: key, title: "Thesis " + key, viewer: id });
+          continue;
+        }
         try {
           const record = await page.evaluate(async (id) => {
-            const res = await fetch("/server/api/core/items/" + id, {
-              signal: AbortSignal.timeout(20000),
-            });
+            const res = await fetch(
+              id.startsWith("VNUHCM/")
+                ? "/server/api/pid/find?id=" + encodeURIComponent(id)
+                : "/server/api/core/items/" + id,
+              {
+                signal: AbortSignal.timeout(20000),
+              },
+            );
             return res.ok ? res.json() : null;
           }, id);
-          if (!record?.name) throw Error("Item unavailable: " + id);
+          if (
+            !record?.name ||
+            !thesisId(record.uuid) ||
+            (record.type && record.type !== "item")
+          )
+            throw Error("No thesis found for " + id);
+          if (jobs.some((j) => j.id === record.uuid)) continue;
           jobs.push({
-            id,
+            id: record.uuid,
             title: clean(record.name),
             author: (record.metadata?.["dc.contributor.author"] || [])
               .map((x) => clean(x.value))
@@ -316,12 +344,25 @@ async function main() {
     const queue = plan(jobs, folder, v.output && path.resolve(v.output));
     const files = [];
     const total = queue.length + failed.length;
-    const interactive = !!process.stdin.isTTY && !json;
+    const interactive = Boolean(v.pick);
     if (interactive) log("Space pause/resume · S skip · Ctrl+C stop");
     for (const [i, job] of queue.entries()) {
       log("\n" + (i + 1) + "/" + queue.length + "  " + job.title);
       try {
         Object.assign(job, await openReader(ctx, job));
+        if (job.viewer && !v.output) {
+          await job.tab
+            .locator(".textLayer span")
+            .first()
+            .waitFor({ timeout: 2000 })
+            .catch(() => {});
+          const meta = await job.tab.evaluate(inspect);
+          if (meta.title) {
+            job.title = clean(meta.title);
+            job.author = clean(meta.author);
+            job.file = plan([job], folder)[0].file;
+          }
+        }
         await capture(job, abort, interactive);
         files.push({
           id: job.id,
@@ -330,7 +371,11 @@ async function main() {
           warnings: job.warnings,
         });
       } catch (e) {
-        const message = job.skip ? "Skipped" : clean(e.message.split("\n")[0]);
+        const message = job.skip
+          ? "Skipped"
+          : job.viewer
+            ? "Could not save viewer link. Try the thesis item URL."
+            : clean(e.message.split("\n")[0]);
         failed.push({ id: job.id, error: message });
         log(message);
         if (e.code === 3 || abort.signal.aborted || (job.cancel && !job.skip)) {

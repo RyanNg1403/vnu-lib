@@ -22,14 +22,15 @@ npx playwright install chromium --no-shell
 npm link
 ```
 
-### Example · find and save a thesis
+### Example · save a thesis
 
-Sign in once. Copy a thesis ID from the search output, or use its VNU item URL directly.
+Sign in once in Chromium, then paste a VNU thesis link in the terminal.
 
 ```sh
 vnu-lib login
-vnu-lib search "đồ thị tri thức"
-vnu-lib download "<THESIS_ID>"
+vnu-lib "<THESIS_URL>"
 ```
 
-Use `vnu-lib list` to browse. Add `--pick` to search or list to select from the displayed page. For scripts, use `--json` and pass one or more `rows[].id` values to `download`.
+Use `vnu-lib list --university UIT` or `vnu-lib search --title "đồ thị" --year 2026`. Add `--pick` for the keyboard picker or `--json` for scripts. Pass multiple IDs or links to `vnu-lib download`.
+
+Run `vnu-lib update --check` to check for releases and `vnu-lib update` to install the latest. Older versions without this command need the installer once.

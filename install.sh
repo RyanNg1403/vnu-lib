@@ -13,7 +13,7 @@ install_vnu_lib() {
   trap 'rm -rf "$tmp"' EXIT
   cd "$tmp"
   repo=https://github.com/RyanNg1403/vnu-lib
-  tag=$(curl --proto "=https" -fsSI -o /dev/null -w "%{redirect_url}" "$repo/releases/latest")
+  tag=${VNU_LIB_RELEASE:-$(curl --proto "=https" -fsSI -o /dev/null -w "%{redirect_url}" "$repo/releases/latest")}
   tag=${tag##*/}
   [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "No stable release found." >&2; exit 1; }
   base="$repo/releases/download/$tag"

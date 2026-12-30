@@ -40,6 +40,11 @@ chromium.launch = async (options) => {
             },
           },
         });
+      if (
+        p === "/server/api/pid/find" &&
+        u.searchParams.get("id") === "VNUHCM/000000000000"
+      )
+        return route.fulfill({ json: items[0] });
       if (p.startsWith("/server/api/core/items/"))
         return route.fulfill({ json: items.find((i) => p.endsWith(i.uuid)) });
       if (p.startsWith("/items/"))
