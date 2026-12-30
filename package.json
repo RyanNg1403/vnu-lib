@@ -1,0 +1,19 @@
+{
+  "name": "vnu-lib",
+  "version": "1.0.0",
+  "private": true,
+  "bin": {
+    "vnu-lib": "cli.cjs"
+  },
+  "scripts": {
+    "test": "node --test test.cjs"
+  },
+  "dependencies": {
+    "pdfkit": "^0.21.0",
+    "playwright": "^1.58.0"
+  },
+  "devDependencies": {
+    "pdf-lib": "^1.17.1",
+    "prettier": "^3.10.3"
+  }
+}

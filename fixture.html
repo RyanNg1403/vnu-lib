@@ -1,0 +1,19 @@
+<!doctype html><meta charset="utf-8" />
+<div id="viewerContainer"></div>
+<script>
+  for (let i = 1; i <= 2; i++) {
+    const p = document.createElement("div");
+    p.dataset.loaded = "true";
+    p.className = "page";
+    p.dataset.pageNumber = i;
+    p.innerHTML =
+      '<div class="textLayer" style="position:absolute"><span role="presentation">KHÓA LUẬN TỐT NGHIỆP</span><br><span>ĐỒ THỊ TRI THỨC</span><span class="endOfContent"></span></div><canvas width="800" height="1132"></canvas>';
+    document.body.append(p);
+    const c = p.querySelector("canvas").getContext("2d");
+    c.fillStyle = "white";
+    c.fillRect(0, 0, 800, 1132);
+    c.fillStyle = "black";
+    c.font = "40px Arial";
+    c.fillText("Thesis page " + i, 100, 200);
+  }
+</script>
