@@ -61,7 +61,7 @@ test("ranges keep order and reject missing numbers", () => {
 });
 const { execFile } = require("node:child_process");
 const run = require("node:util").promisify(execFile);
-test("CLI session, catalog, stable IDs and numeric downloads across separate processes", async () => {
+test("standalone downloads resolve only explicit IDs and URLs", async () => {
   const dir = await fs.mkdtemp(
     require("node:path").resolve("smoke-output", "profile-"),
   );
@@ -78,10 +78,46 @@ test("CLI session, catalog, stable IDs and numeric downloads across separate pro
     );
   try {
     assert.equal((await cli("login")).stored, true);
+
+    const id = "12345678-1234-1234-1234-123456789011";
+    const url =
+      "https://ir.vnulib.edu.vn/entities/publication/" + id + "?view=grid";
+    const direct = await cli("download", url, "-d", dir);
+    assert.equal(direct.files[0].id, id);
     const result = await cli("search", "test");
     assert.equal(result.rows.length, 2);
-    assert.deepEqual(await cli("results"), result);
-    const batch = await cli("download", "1-2", "-d", dir);
+
+    await assert.rejects(
+      fs.access(require("node:path").join(dir, "results.json")),
+      { code: "ENOENT" },
+    );
+    await fs.writeFile(
+      require("node:path").join(dir, "results.json"),
+      JSON.stringify(result),
+    );
+    for (const value of [
+      "1,3",
+      "all",
+      "1",
+      "https://other.example/items/" + id,
+    ])
+      await assert.rejects(
+        cli("download", value),
+        (e) => e.code === 2 && JSON.parse(e.stdout).code === 2,
+      );
+    const batch = await cli(
+      "download",
+      id,
+      url,
+      "https://ir.vnulib.edu.vn/items/" + result.rows[1].id,
+      "-d",
+      dir,
+    );
+    assert.deepEqual(
+      batch.files.map((x) => x.id),
+      result.rows.map((x) => x.id),
+    );
+
     assert.equal(batch.files.length, 2);
     assert.equal(batch.files[1].pages, 2);
     const single = await cli("download", result.rows[0].id, "-d", dir);

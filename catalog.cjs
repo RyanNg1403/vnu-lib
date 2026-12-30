@@ -33,6 +33,25 @@ async function search(page, query, number) {
     ),
   };
 }
+function thesisId(value) {
+  let id = value;
+  if (value.startsWith("https://")) {
+    let url;
+    try {
+      url = new URL(value);
+    } catch {
+      return null;
+    }
+    if (url.origin !== new URL(home).origin || url.username || url.password)
+      return null;
+    id = /^\/(?:items|entities\/publication)\/([^/]+)\/?$/.exec(
+      url.pathname,
+    )?.[1];
+  }
+  return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)
+    ? id.toLowerCase()
+    : null;
+}
 function select(rows, input) {
   const ids = new Set();
   if (input.trim() === "all" && rows.length) return rows;
@@ -111,4 +130,4 @@ async function openReader(context, job) {
     throw Error(error.message.split("\n")[0]);
   }
 }
-module.exports = { home, search, select, openReader };
+module.exports = { thesisId, home, search, select, openReader };

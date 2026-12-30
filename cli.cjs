@@ -6,7 +6,7 @@ const { chromium } = require("playwright"),
   readline = require("node:readline/promises");
 const { parseArgs } = require("node:util");
 const { plan, clean } = require("./queue.cjs"),
-  { home, search, select, openReader } = require("./catalog.cjs"),
+  { home, search, select, openReader, thesisId } = require("./catalog.cjs"),
   inspect = require("./viewer.cjs"),
   save = require("./export.cjs");
 const root =
@@ -20,10 +20,7 @@ const root =
           path.join(os.homedir(), ".local", "state"),
     "vnu-lib",
   );
-const session = path.join(root, "session.json"),
-  cache = path.join(root, "results.json");
-const load = (file) =>
-  fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : null;
+const session = path.join(root, "session.json");
 function store(file, data) {
   const tmp = file + "." + process.pid;
   fs.writeFileSync(tmp, JSON.stringify(data), { mode: 0o600, flag: "wx" });
@@ -39,34 +36,34 @@ const usage = (message) => {
 };
 const help = {
   login: "login   Sign in once in Chromium. Session saved locally.",
-  logout: "logout   Forget the local session and cached results.",
+  logout: "logout   Forget the local session.",
   status: "status   Show whether a local session is stored.",
   search:
-    "search <words> [--page N]   Search undergraduate theses by title, author or keyword.",
-  list: "list [--page N]   Browse recent theses, ten per page.",
-  results: "results   Show the last search or list without a network request.",
+    "search <words> [--page N] [--pick]   Search undergraduate theses by title, author or keyword.",
+  list: "list [--page N] [--pick]   Browse recent theses, ten per page.",
   download:
-    "download <1,3-5 | all | UUID...> [-d DIR] [-o FILE.pdf]   Save selected theses. Numbers refer to the last result page. Use UUIDs in scripts.",
+    "download <ID|URL>... [-d DIR | -o FILE.pdf]   Save one or more theses by UUID or VNU item URL. Use -o for one thesis.",
 };
-function show(r) {
-  out(
-    r,
-    [
-      r.total + " theses · page " + r.number + " of " + Math.max(1, r.pages),
-      ...r.rows.map(
-        (x, i) =>
-          i +
-          1 +
-          ". " +
-          x.title +
-          "\n   " +
-          [x.author, x.year].filter(Boolean).join(" · "),
-      ),
-      r.rows.length
-        ? "\nSave with vnu-lib download 1,3-5"
-        : "No matches. Try fewer keywords.",
-    ].join("\n"),
-  );
+
+function show(r, interactive = false) {
+  const lines = [
+    r.total + " theses · page " + r.number + " of " + Math.max(1, r.pages),
+  ];
+  for (const [index, item] of r.rows.entries()) {
+    lines.push(
+      "",
+      (interactive ? index + 1 + ". " : "") + item.title,
+      "   " + [item.author, item.year].filter(Boolean).join(" · "),
+    );
+    if (!interactive) lines.push("   " + item.id);
+  }
+  if (!r.rows.length) lines.push("No matches. Try fewer keywords.");
+  else if (!interactive)
+    lines.push(
+      "",
+      "Save the first thesis with vnu-lib download " + r.rows[0].id,
+    );
+  out(r, lines.join("\n"));
 }
 async function main() {
   let parsed;
@@ -75,6 +72,7 @@ async function main() {
       allowPositionals: true,
       options: {
         json: { type: "boolean" },
+        pick: { type: "boolean" },
         help: { type: "boolean", short: "h" },
         version: { type: "boolean" },
         page: { type: "string", short: "p" },
@@ -105,7 +103,7 @@ async function main() {
         (cmd
           ? help[cmd]
           : "VNU thesis library\n\n" + Object.values(help).join("\n")) +
-        "\n\n--json  Machine-readable stdout, no prompts. Exit 0 success, 1 failure, 2 usage, 3 login required.",
+        "\n\n--json  Machine-readable stdout. Use --pick for interactive selection instead. Exit 0 success, 1 failure, 2 usage, 3 login required.",
     );
   if (v.output && v.dir) usage("Choose either --dir or --output.");
   if ((v.dir || v.output) && cmd !== "download")
@@ -117,12 +115,37 @@ async function main() {
   if (cmd === "search" && !args.join(" ").trim())
     usage("Provide search terms.");
   if (cmd === "download" && !args.length) usage(help.download);
+
+  if (
+    v.pick &&
+    (!["search", "list"].includes(cmd) ||
+      json ||
+      !process.stdin.isTTY ||
+      !process.stdout.isTTY)
+  )
+    usage("--pick requires an interactive search or list without --json.");
+  const ids =
+    cmd === "download"
+      ? [
+          ...new Set(
+            args.map((arg) => {
+              const id = thesisId(arg);
+              if (!id)
+                usage(
+                  "Expected a thesis UUID or VNU item URL. For numbered selection, run vnu-lib search <words> --pick.",
+                );
+              return id;
+            }),
+          ),
+        ]
+      : [];
   const pageNum = Number(v.page ?? 1);
   if (!Number.isSafeInteger(pageNum) || pageNum < 1)
     usage("Page must be a positive integer.");
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   if (cmd === "logout") {
-    for (const file of [session, cache]) fs.rmSync(file, { force: true });
+    for (const file of [session, path.join(root, "results.json")])
+      fs.rmSync(file, { force: true });
     return out({ stored: false }, "Local login and search results cleared.");
   }
   if (cmd === "status")
@@ -132,12 +155,8 @@ async function main() {
         ? "Session stored locally."
         : "No session. Run vnu-lib login.",
     );
-  if (cmd === "results") {
-    const r = load(cache);
-    if (!r) usage("Run vnu-lib list or search first.");
-    return show(r);
-  }
-  if (cmd === "download" && !fs.existsSync(session))
+
+  if ((cmd === "download" || v.pick) && !fs.existsSync(session))
     throw Object.assign(Error("Run vnu-lib login first."), { code: 3 });
   const login = cmd === "login";
   const browser = await chromium.launch({
@@ -180,13 +199,11 @@ async function main() {
     const find = async (q, n) => {
       if (page.url() === "about:blank")
         await page.goto(home + "home", { waitUntil: "domcontentloaded" });
-      const r = await search(page, q, n);
-      store(cache, r);
-      return r;
+      return search(page, q, n);
     };
-    if (cmd === "search" || cmd === "list")
+    if (!v.pick && (cmd === "search" || cmd === "list"))
       return show(await find(args.join(" "), pageNum));
-    if (!cmd) {
+    if (!cmd || v.pick) {
       const rl = readline.createInterface({
         input: process.stdin,
         output: process.stderr,
@@ -200,14 +217,16 @@ async function main() {
               ? "Session stored"
               : "Run vnu-lib login before downloading"),
         );
-        let query = (await ask("Search theses (Enter for recent) › ")).trim(),
-          number = 1;
+        let query = v.pick
+            ? args.join(" ")
+            : (await ask("Search theses (Enter for recent) › ")).trim(),
+          number = pageNum;
         while (true) {
           const r = await find(query, number);
-          show(r);
+          show(r, true);
           const pick = (
             await ask(
-              "Numbers or all to save · n/p page · / search · q quit › ",
+              "Select 1,3-5 or all to save · n/p page · / search · q quit › ",
             )
           ).trim();
           if (pick === "q") return;
@@ -234,29 +253,14 @@ async function main() {
         rl.close();
       }
     } else {
-      const ids = args.join(",").split(",");
-      if (
-        ids.every((id) =>
-          /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id),
-        )
-      ) {
-        await page.goto(home + "home", { waitUntil: "domcontentloaded" });
-        for (const id of new Set(ids)) {
-          const record = await page.evaluate(async (id) => {
-            const res = await fetch("/server/api/core/items/" + id);
-            return res.ok ? res.json() : null;
-          }, id);
-          if (!record?.name) throw Error("Item unavailable: " + id);
-          jobs.push({ id, title: clean(record.name) });
-        }
-      } else {
-        const r = load(cache);
-        if (!r) usage("Run vnu-lib list or search first, or pass a UUID.");
-        try {
-          jobs = select(r.rows, args.join(","));
-        } catch (e) {
-          usage(e.message);
-        }
+      await page.goto(home + "home", { waitUntil: "domcontentloaded" });
+      for (const id of ids) {
+        const record = await page.evaluate(async (id) => {
+          const res = await fetch("/server/api/core/items/" + id);
+          return res.ok ? res.json() : null;
+        }, id);
+        if (!record?.name) throw Error("Item unavailable: " + id);
+        jobs.push({ id, title: clean(record.name) });
       }
     }
     if (!fs.existsSync(session))

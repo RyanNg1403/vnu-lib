@@ -41,7 +41,7 @@ chromium.launch = async (options) => {
           },
         });
       if (p.startsWith("/server/api/core/items/"))
-        return route.fulfill({ json: items[0] });
+        return route.fulfill({ json: items.find((i) => p.endsWith(i.uuid)) });
       if (p.startsWith("/items/"))
         return route.fulfill({
           contentType: "text/html",
